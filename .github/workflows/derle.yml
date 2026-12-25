@@ -306,3 +306,8 @@ jobs:
           name: CanDesk-windows-x64
           if-no-files-found: error
           path: ./SignOutput
+
+      # Yüklemeden SONRA çalışır: denetim yanlış alarm verirse derleme çıktısı kaybolmasın.
+      - name: Paketin içini denetle (sunucu adresi, anahtar, başlatıcı)
+        shell: bash
+        run: python3 -I _candesk/araclar/paket-dogrula.py "./SignOutput/${UYGULAMA_ADI}-${RUSTDESK_SURUM}-x64.exe"
