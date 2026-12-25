@@ -2,6 +2,8 @@
 id_ed25519
 *.key
 .env
+# Sunucu kurulum betikleri: sır içermez ama sunucu yerleşimini herkese açmaya gerek yok.
+sunucu/
 # Derleme çıktıları ve indirilenler
 cikti/
 indirilen/
