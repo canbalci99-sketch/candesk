@@ -62,11 +62,17 @@ def paketi_coz(veri: bytes, bas: int):
         md5 = veri[konum:konum + MD5_UZUNLUK]
         konum += MD5_UZUNLUK
         dosyalar.append((yol, ham, md5))
-    # Başlatıcının yolu paketin sonundan PE bölümünün dolgusuna kadar uzanır; yazdırılabilir kısmı alınır.
-    son = konum
-    while son < len(veri) and 32 <= veri[son] < 127:
+    # Paketin sonunda başlatıcının yolu durur ama uzunluğu yazılı değildir; derlenmiş programda
+    # hemen ardından başka metinler gelir. Başlatıcı paketteki dosyalardan biri olmak zorunda
+    # olduğundan, kuyruğun başına uyan en uzun dosya yolu başlatıcıdır.
+    kuyruk = veri[konum:konum + 1024]
+    uyanlar = [yol for yol, _, _ in dosyalar if kuyruk.startswith(yol.encode("utf-8"))]
+    if uyanlar:
+        return dosyalar, max(uyanlar, key=len)
+    son = 0
+    while son < len(kuyruk) and 32 <= kuyruk[son] < 127:
         son += 1
-    return dosyalar, veri[konum:son].decode("ascii")
+    return dosyalar, "(pakette olmayan) " + kuyruk[:min(son, 80)].decode("ascii")
 
 
 def paketi_bul(veri: bytes):
