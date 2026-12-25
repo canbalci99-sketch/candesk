@@ -1,0 +1,8 @@
+# Sunucunun GİZLİ anahtarı bu depoya asla girmez (D:\rustdesk\candesk-anahtar altında durur).
+id_ed25519
+*.key
+.env
+# Derleme çıktıları ve indirilenler
+cikti/
+indirilen/
+__pycache__/

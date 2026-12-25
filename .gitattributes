@@ -1,0 +1,8 @@
+# Windows derleme makinesinde betikler CRLF ile inerse bash çalıştırmaz.
+* text=auto
+*.sh text eol=lf
+*.yml text eol=lf
+*.svg text eol=lf
+*.py text eol=lf
+*.png binary
+*.ico binary
