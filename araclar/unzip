@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# "unzip -q -o ARSIV -d HEDEF" çağrısını Windows'un kendi tar'ına (bsdtar; zip açar) çevirir.
+# Neden var: Flutter kurulum eylemi SDK'yı unzip ile açıyor, GitHub'ın Windows derleme
+# makinesinde ise unzip yok; eylem hata vermeden geçiyor ve Flutter kurulmamış oluyor.
+set -euo pipefail
+arsiv=""; hedef="."
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -d) hedef="$2"; shift 2 ;;
+    -*) shift ;;
+    *) arsiv="$1"; shift ;;
+  esac
+done
+[ -n "$arsiv" ] || { echo "unzip: arsiv verilmedi" >&2; exit 2; }
+mkdir -p "$hedef"
+/c/Windows/System32/tar.exe -xf "$(cygpath -w "$arsiv")" -C "$(cygpath -w "$hedef")"
