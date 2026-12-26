@@ -1,0 +1,418 @@
+# CanDesk macOS derlemesi (Apple çipli ve Intel Mac için iki ayrı kurulum dosyası).
+#
+# RustDesk'in 1.5.5 etiketindeki kendi derleme tarifinden (flutter-build.yml içindeki
+# build-for-macOS işi ve bridge.yml; AGPL-3.0) alındı, araya "CanDesk değişikliklerini uygula"
+# adımı eklendi. Sürüm numaraları ve özet değerleri oradaki ile aynıdır; RustDesk sürümünü
+# yükseltirken ikisini birlikte güncelle.
+#
+# İMZA: Apple geliştirici sertifikamız yok. Paket "ad-hoc" (kimliksiz) imzalanır. Bu imza
+# Apple çipli Mac'lerin imzasız kodu hiç çalıştırmama engelini kaldırır ve paketin sonradan
+# değişmediğini gösterir; kimin yaptığını göstermez. İnternetten ya da AirDrop ile gelen
+# dosyada macOS ilk açılışta "Apple doğrulayamadı" uyarısını yine verir.
+name: CanDesk macOS derlemesi
+run-name: CanDesk macOS (RustDesk 1.5.5) - ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTDESK_SURUM: "1.5.5"
+  # 1.5.5 etiketinin gösterdiği commit. Etiket yerine commit: etiket sonradan başka yere taşınamaz.
+  RUSTDESK_COMMIT: "c8fcee54fa301850cbe22190e0c2dc38ba4f67bf"
+  UYGULAMA_ADI: "CanDesk"
+  KOPRU_RUST_VERSION: "1.75"
+  MAC_RUST_VERSION: "1.81"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  # Intel: Flutter 3.24.5. Apple çipli: 3.44.9 (3.24.5'in motoru o çipte metin girişinde çöküyor;
+  # RustDesk'in tarifindeki ayrım, FLUTTER_MACOS_ARM_VERSION).
+  FLUTTER_VERSION: "3.24.5"
+  FLUTTER_MACOS_ARM_VERSION: "3.44.9"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  kopru:
+    name: Köprü dosyaları (Flutter ${{ matrix.is.flutter }})
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        is:
+          # Intel derlemesi için (Flutter 3.24.5 kullananların ortak köprüsü, 3.22.3 ile üretilir).
+          - { flutter: "3.22.3", cikti: "bridge-artifact" }
+          # Apple çipli derleme için: üretilen dosyalar o derlemenin Flutter sürümüyle uyuşmalı.
+          - { flutter: "3.44.9", cikti: "bridge-artifact-flutter-3.44" }
+    steps:
+      - name: RustDesk kaynağını al
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.RUSTDESK_COMMIT }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Ön gereksinimler
+        run: |
+          sudo apt-get install ca-certificates -y
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake curl gcc git g++ libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.KOPRU_RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: kopru
+
+      - name: Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.is.flutter }}
+          cache: true
+
+      - name: Köprü araçları
+        shell: bash
+        run: |
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+          if [[ "${{ matrix.is.flutter }}" == "3.22.3" ]]; then
+            # Flutter 3.22.3: extended_text 14 daha yeni Dart ister; çözümleme için düşürülür (RustDesk'in tarifi).
+            sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+            git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          else
+            # Flutter 3.44: Apple çipli derlemeyle aynı kaynak durumu (RustDesk'in kendi betiği).
+            bash .github/patches/apply_flutter_3.44_source_patches.sh
+          fi
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - name: Köprüyü üret
+        run: |
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.is.cikti }}
+          if-no-files-found: error
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+            ./flutter/macos/Runner/bridge_generated.h
+            ./flutter/ios/Runner/bridge_generated.h
+
+  derle:
+    name: CanDesk (macOS ${{ matrix.is.etiket }})
+    needs: [kopru]
+    runs-on: ${{ matrix.is.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        is:
+          - {
+              hedef: x86_64-apple-darwin,
+              os: macos-26-intel,
+              mimari: x86_64,
+              etiket: intel,
+              ek_arg: "",
+              vcpkg_uclu: x64-osx,
+              kopru: "bridge-artifact",
+            }
+          - {
+              hedef: aarch64-apple-darwin,
+              os: macos-26,
+              mimari: aarch64,
+              etiket: apple-cip,
+              ek_arg: "--screencapturekit",
+              vcpkg_uclu: arm64-osx,
+              kopru: "bridge-artifact-flutter-3.44",
+            }
+    env:
+      DMG_ADI: CanDesk-1.5.5-mac-${{ matrix.is.etiket }}.dmg
+    steps:
+      - name: RustDesk kaynağını al
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.RUSTDESK_COMMIT }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: CanDesk deposunu al
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          path: _candesk
+          persist-credentials: false
+
+      - name: Derleme araçları
+        run: |
+          brew install llvm create-dmg gnu-sed
+          if command -v pkg-config &>/dev/null; then
+            echo "pkg-config zaten var"
+          else
+            brew install pkg-config
+          fi
+
+      - name: CanDesk değişikliklerini uygula
+        shell: bash
+        run: |
+          # Betik GNU sed'e göre yazıldı; macOS'un kendi sed'i "-i" seçeneğini başka yorumlar.
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash _candesk/yama/uygula.sh
+          # Değişikliklerin tamamı tek yama dosyası olarak derleme çıktısına eklenir (kaynak açıklığı).
+          mkdir -p _cikti
+          {
+            git diff --binary --ignore-submodules=all
+            git -C libs/hbb_common diff --binary --src-prefix=a/libs/hbb_common/ --dst-prefix=b/libs/hbb_common/
+          } > _cikti/candesk-degisiklikler.patch
+          echo "yama boyutu: $(wc -c < _cikti/candesk-degisiklikler.patch) bayt"
+          test -s _cikti/candesk-degisiklikler.patch
+
+      - name: NASM 2.16 (RustDesk'in tarifi, özet değeri denetimli)
+        run: |
+          # brew'daki NASM 3.x eski seçenekleri tanımıyor; aom ve benzerleri 2.x ister.
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          nasm --version
+
+      - name: Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ matrix.is.mimari == 'aarch64' && env.FLUTTER_MACOS_ARM_VERSION || env.FLUTTER_VERSION }}
+
+      - name: Flutter kuruldu mu
+        run: flutter --version
+
+      # Flutter 3.44 Swift Package Manager'ı kendiliğinden açar; o da Xcode projesini değiştirir.
+      - name: CocoaPods'ta kal (Apple çipli)
+        if: ${{ matrix.is.mimari == 'aarch64' }}
+        run: flutter config --no-enable-swift-package-manager
+
+      - name: Flutter yaması (açılır menü süzgeci, Intel)
+        if: ${{ matrix.is.mimari == 'x86_64' }}
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      # https://github.com/flutter/flutter/issues/133533
+      - name: Flutter kare zamanlayıcısı düzeltmesi
+        shell: bash
+        run: |
+          cd "$(dirname "$(which flutter)")"
+          sed -i -e 's/_setFramesEnabledState(false);/\/\/_setFramesEnabledState(false);/g' ../packages/flutter/lib/src/scheduler/binding.dart
+          grep -n '_setFramesEnabledState(false);' ../packages/flutter/lib/src/scheduler/binding.dart
+
+      - name: Kaynağı Flutter 3.44'e uyarla (Apple çipli)
+        if: ${{ matrix.is.mimari == 'aarch64' }}
+        shell: bash
+        run: |
+          export PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH"
+          bash .github/patches/apply_flutter_3.44_source_patches.sh
+
+      - name: Flutter paketleri (kilit dosyasına bağlı)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.MAC_RUST_VERSION }}
+          targets: ${{ matrix.is.hedef }}
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: derle-mac-${{ matrix.is.mimari }}
+          cache-on-failure: true
+
+      - name: Köprü dosyalarını yerleştir
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.is.kopru }}
+          path: ./
+
+      - name: vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: vcpkg ikili önbelleği
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        with:
+          path: ~/vcpkg-onbellek
+          key: vcpkg-ikili-${{ env.VCPKG_COMMIT_ID }}-${{ matrix.is.vcpkg_uclu }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**') }}
+          restore-keys: |
+            vcpkg-ikili-${{ env.VCPKG_COMMIT_ID }}-${{ matrix.is.vcpkg_uclu }}-
+
+      - name: vcpkg bağımlılıkları
+        shell: bash
+        run: |
+          mkdir -p "$HOME/vcpkg-onbellek"
+          export VCPKG_BINARY_SOURCES="clear;files,$HOME/vcpkg-onbellek,readwrite"
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+
+      - name: Sürüm bilgisi
+        shell: bash
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version || true
+          clang --version || true
+          cargo -V
+          rustc -V
+
+      - name: CanDesk'i derle
+        shell: bash
+        run: |
+          if [ "${{ matrix.is.hedef }}" = "aarch64-apple-darwin" ]; then
+            # Apple çipli derlemenin en düşük macOS sürümü 12.3 (RustDesk'in tarifi).
+            MIN_MACOS_VERSION="12.3"
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET\=[0-9]*.[0-9]*/MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}/" build.py
+            sed -i -e "s/platform :osx, '.*'/platform :osx, '${MIN_MACOS_VERSION}'/" flutter/macos/Podfile
+            sed -i -e "s/osx_minimum_system_version = \"[0-9]*.[0-9]*\"/osx_minimum_system_version = \"${MIN_MACOS_VERSION}\"/" Cargo.toml
+            sed -i -e "s/MACOSX_DEPLOYMENT_TARGET = [0-9]*.[0-9]*;/MACOSX_DEPLOYMENT_TARGET = ${MIN_MACOS_VERSION};/" flutter/macos/Runner.xcodeproj/project.pbxproj
+            echo "MACOSX_DEPLOYMENT_TARGET=${MIN_MACOS_VERSION}" >> "$GITHUB_ENV"
+          fi
+          ./build.py --flutter --hwcodec --unix-file-copy-paste ${{ matrix.is.ek_arg }}
+          ls -la "flutter/build/macos/Build/Products/Release/"
+          test -d "flutter/build/macos/Build/Products/Release/${UYGULAMA_ADI}.app"
+
+      # Xcode paketi kendi imzalar ama build.py ondan SONRA içine "service" dosyasını kopyalar;
+      # bu, imzanın mührünü bozar ve macOS böyle bir pakete "hasarlı" der. Paket bu yüzden en
+      # içteki dosyadan dışa doğru yeniden imzalanır. "Hardened runtime" bilerek açılmaz:
+      # kimliksiz imzada, programın kendi kitaplıklarını yüklemesini engelleyebilir.
+      - name: Paketi imzala (ad-hoc) ve doğrula
+        shell: bash
+        run: |
+          APP="flutter/build/macos/Build/Products/Release/${UYGULAMA_ADI}.app"
+          test -x "$APP/Contents/MacOS/${UYGULAMA_ADI}"
+          test -f "$APP/Contents/MacOS/service"
+          echo "--- Xcode'un bıraktığı imza ---"
+          codesign -dvv "$APP" 2>&1 | grep -E "Identifier|Signature|flags|TeamIdentifier" || true
+          while IFS= read -r -d '' dosya; do
+            if file -b "$dosya" | grep -q 'Mach-O'; then
+              codesign --force --sign - "$dosya"
+            fi
+          done < <(find "$APP/Contents/Frameworks" -type f -print0)
+          while IFS= read -r -d '' cerceve; do
+            codesign --force --sign - "$cerceve"
+          done < <(find "$APP/Contents/Frameworks" -depth -type d -name '*.framework' -print0)
+          codesign --force --sign - "$APP/Contents/MacOS/service"
+          codesign --force --sign - --entitlements flutter/macos/Runner/Release.entitlements "$APP"
+          echo "--- yeni imza ---"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -dvv "$APP" 2>&1 | grep -E "Identifier|Signature|flags|TeamIdentifier|CDHash|Format"
+          echo "--- paket bilgisi ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleName" -c "Print :CFBundleExecutable" \
+            -c "Print :CFBundleShortVersionString" -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Contents/Info.plist")" = "online.teknogretim.candesk"
+          lipo -archs "$APP/Contents/MacOS/${UYGULAMA_ADI}"
+          echo "--- program çalışıyor mu ---"
+          surum="$("$APP/Contents/MacOS/${UYGULAMA_ADI}" --version)"
+          echo "bildirilen sürüm: $surum"
+          test "$surum" = "${RUSTDESK_SURUM}"
+
+      # Paketin bir KOPYASI birkaç saniye açılır: asıl paket el değmemiş kalsın. Derleme makinesi
+      # sunucumuza ulaşamaz (sunucu dışarıya kapalı); burada bakılan yalnız pencerenin açılıp
+      # açılmadığıdır. Bu adım hata verirse derleme durmaz.
+      - name: Uygulamayı deneme amaçlı aç (ekran görüntüsü)
+        continue-on-error: true
+        shell: bash
+        run: |
+          APP="flutter/build/macos/Build/Products/Release/${UYGULAMA_ADI}.app"
+          mkdir -p "$RUNNER_TEMP/deneme" _cikti
+          ditto "$APP" "$RUNNER_TEMP/deneme/${UYGULAMA_ADI}.app"
+          "$RUNNER_TEMP/deneme/${UYGULAMA_ADI}.app/Contents/MacOS/${UYGULAMA_ADI}" > "$RUNNER_TEMP/deneme/cikti.txt" 2>&1 &
+          PID=$!
+          sleep 30
+          if kill -0 "$PID" 2>/dev/null; then
+            echo "SONUÇ: uygulama 30 saniye sonra hâlâ çalışıyor (pid $PID)"
+          else
+            wait "$PID" && kod=0 || kod=$?
+            echo "SONUÇ: uygulama kapandı, çıkış kodu $kod"
+          fi
+          screencapture -x "_cikti/ekran-${{ matrix.is.etiket }}.png" || echo "ekran görüntüsü alınamadı"
+          ps -axo pid,args | grep -i "[d]eneme/${UYGULAMA_ADI}.app" | cut -c1-200 || true
+          pkill -f "deneme/${UYGULAMA_ADI}.app" || true
+          echo "--- programın yazdıkları (son 40 satır) ---"
+          tail -n 40 "$RUNNER_TEMP/deneme/cikti.txt" || true
+          echo "--- günlük klasörü ---"
+          ls -la "$HOME/Library/Logs/${UYGULAMA_ADI}/" 2>/dev/null || echo "(günlük klasörü yok)"
+          find "$HOME/Library/Logs/${UYGULAMA_ADI}" -name "*.log" -exec tail -n 25 {} \; 2>/dev/null | cut -c1-220 || true
+          echo "--- çökme kaydı ---"
+          ls -la "$HOME/Library/Logs/DiagnosticReports/" 2>/dev/null | grep -i "${UYGULAMA_ADI}" || echo "(çökme kaydı yok)"
+
+      - name: Kurulum dosyasını (.dmg) oluştur
+        shell: bash
+        run: |
+          APP="flutter/build/macos/Build/Products/Release/${UYGULAMA_ADI}.app"
+          # Deneme adımı asıl pakete dokunmadı mı: imza hâlâ geçerli olmalı.
+          codesign --verify --deep --strict "$APP"
+          # create-dmg, disk görüntüsünü çıkarırken derleme makinesinde zaman zaman takılır (RustDesk'in tarifi).
+          CREATE_DMG="$(command -v create-dmg)"
+          CREATE_DMG="$(readlink -f "$CREATE_DMG")"
+          sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
+          mkdir -p SignOutput
+          create-dmg --volname "${UYGULAMA_ADI}" --icon "${UYGULAMA_ADI}.app" 200 190 --hide-extension "${UYGULAMA_ADI}.app" \
+            --window-size 800 400 --app-drop-link 600 185 "SignOutput/${DMG_ADI}" "$APP"
+          hdiutil verify "SignOutput/${DMG_ADI}"
+          # Disk görüntüsünün içindeki kopya da sağlam mı.
+          mkdir -p "$RUNNER_TEMP/dmg-denetim"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-denetim" "SignOutput/${DMG_ADI}"
+          ls -la "$RUNNER_TEMP/dmg-denetim/"
+          codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/dmg-denetim/${UYGULAMA_ADI}.app"
+          hdiutil detach "$RUNNER_TEMP/dmg-denetim"
+          # Bilgi amaçlı: Gatekeeper bu paketi nasıl değerlendiriyor (sertifika olmadığı için "rejected" beklenir).
+          spctl --assess --type execute -vv "$APP" 2>&1 || true
+          cp _cikti/candesk-degisiklikler.patch SignOutput/
+          cp _cikti/ekran-*.png SignOutput/ 2>/dev/null || echo "ekran görüntüsü yok"
+          cd SignOutput
+          shasum -a 256 *.dmg | tee SHA256.txt
+          ls -l
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: CanDesk-mac-${{ matrix.is.etiket }}
+          if-no-files-found: error
+          path: ./SignOutput
+
+      # Yüklemeden SONRA çalışır: denetim yanlış alarm verirse derleme çıktısı kaybolmasın.
+      - name: Paketin içini denetle (sunucu adresi, anahtar)
+        shell: bash
+        run: |
+          APP="flutter/build/macos/Build/Products/Release/${UYGULAMA_ADI}.app"
+          hata=0
+          for aranan in "candesk.teknogretim.online" "6YUWxVzuW4aIlk/MmQWT4Bt7BBGsa42TwVp/MNkhC1A="; do
+            nerede="$(LC_ALL=C grep -r -a -l -F -- "$aranan" "$APP" | sed "s|^$APP/||" | tr '\n' ' ' || true)"
+            if [ -n "$nerede" ]; then echo "VAR      $aranan  ->  $nerede"; else echo "YOK      $aranan"; hata=1; fi
+          done
+          for aranan in "rs-ny.rustdesk.com" "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw="; do
+            nerede="$(LC_ALL=C grep -r -a -l -F -- "$aranan" "$APP" | sed "s|^$APP/||" | tr '\n' ' ' || true)"
+            if [ -n "$nerede" ]; then echo "KALMIŞ   $aranan  ->  $nerede"; hata=1; else echo "yok(iyi) $aranan"; fi
+          done
+          if [ "$hata" -ne 0 ]; then echo "SONUÇ: SORUN VAR"; exit 1; fi
+          echo "SONUÇ: denetimlerin hepsi geçti"

@@ -62,4 +62,41 @@ kopyala "$S/128x128@2x.png"  "res/128x128@2x.png"
 kopyala "$S/icon.ico"        flutter/windows/runner/resources/app_icon.ico
 kopyala "$S/icon.svg"        flutter/assets/icon.svg
 
+echo "== 4. macOS: uygulama adı, paket kimliği, simgeler =="
+# Bu bölüm yalnız Mac derlemesinde kullanılan dosyalara dokunur; Windows derlemesini etkilemez.
+# Paket kimliği (bundle identifier) macOS'un uygulamayı tanıdığı addır: izinler ona bağlanır.
+# RustDesk'inkini (com.carriez.rustdesk) kullanmak, aynı Mac'te resmî RustDesk varsa ikisini
+# karıştırır ve bu derlemeyi onlarınmış gibi gösterir. Program paket kimliğini çalışırken
+# sistemden okur (src/platform/macos.rs: get_bundle_id, correct_app_name), sabit beklemez.
+PAKET_KIMLIGI="online.teknogretim.candesk"
+for d in flutter/macos/Runner/Configs/AppInfo.xcconfig flutter/macos/Runner.xcodeproj/project.pbxproj \
+         flutter/macos/Runner.xcodeproj/xcshareddata/xcschemes/Runner.xcscheme \
+         flutter/macos/Runner/Base.lproj/MainMenu.xib build.py; do
+  [ -f "$d" ] || { echo "HATA: $d yok (RustDesk yerleşimi değişmiş)."; exit 1; }
+done
+
+# Uygulamanın adı: çıkan paket CanDesk.app, içindeki program CanDesk olur. Program kendini
+# /Applications/<ad>.app/Contents/MacOS/<ad> yolunda arar; ad ile paket adı aynı olmak zorunda.
+degistir flutter/macos/Runner/Configs/AppInfo.xcconfig "s|^PRODUCT_NAME = RustDesk|PRODUCT_NAME = $AD|" "PRODUCT_NAME = $AD"
+
+P=flutter/macos/Runner.xcodeproj/project.pbxproj
+degistir "$P" "s|RustDesk\.app|$AD.app|g" "path = $AD.app;"
+degistir "$P" "s|PRODUCT_BUNDLE_IDENTIFIER = com\.carriez\.rustdesk;|PRODUCT_BUNDLE_IDENTIFIER = $PAKET_KIMLIGI;|g" \
+  "PRODUCT_BUNDLE_IDENTIFIER = $PAKET_KIMLIGI;"
+if grep -qE 'RustDesk\.app|com\.carriez\.rustdesk' "$P"; then echo "HATA: $P içinde eski ad ya da paket kimliği kaldı."; exit 1; fi
+
+degistir flutter/macos/Runner.xcodeproj/xcshareddata/xcschemes/Runner.xcscheme \
+  "s|BuildableName = \"RustDesk\.app\"|BuildableName = \"$AD.app\"|g" "BuildableName = \"$AD.app\""
+# Arayüz dosyası Swift sınıflarını modül adıyla arar; modül adı uygulama adından türer.
+degistir flutter/macos/Runner/Base.lproj/MainMenu.xib "s|customModule=\"RustDesk\"|customModule=\"$AD\"|g" "customModule=\"$AD\""
+if grep -q 'customModule="RustDesk"' flutter/macos/Runner/Base.lproj/MainMenu.xib; then echo "HATA: MainMenu.xib içinde eski modül adı kaldı."; exit 1; fi
+# build.py, arka plan hizmetini derlenen paketin içine kopyalar; paket adı değiştiği için yol da değişir.
+degistir build.py "s|Products/Release/RustDesk\.app/Contents/MacOS/'|Products/Release/$AD.app/Contents/MacOS/'|" \
+  "./build/macos/Build/Products/Release/$AD.app/Contents/MacOS/')"
+
+kopyala "$S/mac/AppIcon.icns"            flutter/macos/Runner/AppIcon.icns
+kopyala "$S/mac/mac-icon.png"            res/mac-icon.png
+kopyala "$S/mac/mac-tray-dark-x2.png"    res/mac-tray-dark-x2.png
+kopyala "$S/mac/mac-tray-light-x2.png"   res/mac-tray-light-x2.png
+
 echo "== Bitti: $AD, sunucu $SUNUCU =="

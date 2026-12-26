@@ -7,3 +7,4 @@ araclar/unzip text eol=lf
 *.py text eol=lf
 *.png binary
 *.ico binary
+*.icns binary
