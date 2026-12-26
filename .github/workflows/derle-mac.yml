@@ -114,6 +114,8 @@ jobs:
     name: CanDesk (macOS ${{ matrix.is.etiket }})
     needs: [kopru]
     runs-on: ${{ matrix.is.os }}
+    # Bir adım takılırsa iş 6 saat (varsayılan sınır) beklemesin.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -154,8 +156,19 @@ jobs:
           persist-credentials: false
 
       - name: Derleme araçları
+        timeout-minutes: 25
         run: |
-          brew install llvm create-dmg gnu-sed
+          # llvm: Homebrew artık Intel Mac için hazır paket (bottle) vermiyor; orada "brew install llvm"
+          # LLVM'i kaynaktan derlemeye girişir ve saatlerce sürer (ilk koşu bu adımda 2 saat 20 dk
+          # bekledi). Intel'de kurulmaz; Rust'ın bindgen'i Xcode ile gelen libclang'i kullanır.
+          if [ "$(uname -m)" = "arm64" ]; then
+            brew install llvm
+          else
+            echo "Intel: brew llvm atlandı, Xcode'un libclang'i kullanılacak"
+            ls "$(xcode-select --print-path)/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib" \
+              || echo "::warning::Xcode libclang beklenen yerde yok; derleme bindgen adiminda durabilir"
+          fi
+          brew install create-dmg gnu-sed
           if command -v pkg-config &>/dev/null; then
             echo "pkg-config zaten var"
           else
