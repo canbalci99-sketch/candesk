@@ -303,9 +303,17 @@ jobs:
 
       # Xcode paketi kendi imzalar ama build.py ondan SONRA içine "service" dosyasını kopyalar;
       # bu, imzanın mührünü bozar ve macOS böyle bir pakete "hasarlı" der. Paket bu yüzden en
-      # içteki dosyadan dışa doğru yeniden imzalanır. "Hardened runtime" bilerek açılmaz:
-      # kimliksiz imzada, programın kendi kitaplıklarını yüklemesini engelleyebilir.
-      - name: Paketi imzala (ad-hoc) ve doğrula
+      # içteki dosyadan dışa doğru yeniden imzalanır.
+      #
+      # "Hardened runtime" (korumalı çalışma kipi) AÇIK kalır, RustDesk'in kendi ayarı da budur.
+      # Kapalı olsaydı aynı Mac'teki başka bir program, DYLD_INSERT_LIBRARIES gibi ortam
+      # değişkenleriyle CanDesk'in içine kod sokup onun ekran kaydı ve erişilebilirlik izinlerini
+      # kullanabilirdi. Bu kipin bir yan etkisi var: program yalnız kendi ekip kimliğiyle imzalı
+      # kitaplıkları yükler; kimliksiz (ad-hoc) imzada ekip kimliği olmadığından program kendi
+      # kitaplıklarını da yükleyemez. Bunun için tek bir izin eklenir: disable-library-validation
+      # (Xcode da kimliksiz imzada aynısını yapar). Ortam değişkeniyle kitaplık yüklemeye izin
+      # veren allow-dyld-environment-variables bilerek EKLENMEZ.
+      - name: Paketi imzala (ad-hoc, korumalı çalışma kipi) ve doğrula
         shell: bash
         run: |
           APP="flutter/build/macos/Build/Products/Release/${UYGULAMA_ADI}.app"
@@ -313,19 +321,39 @@ jobs:
           test -f "$APP/Contents/MacOS/service"
           echo "--- Xcode'un bıraktığı imza ---"
           codesign -dvv "$APP" 2>&1 | grep -E "Identifier|Signature|flags|TeamIdentifier" || true
+          IZINLER="$RUNNER_TEMP/candesk.entitlements"
+          cp flutter/macos/Runner/Release.entitlements "$IZINLER"
+          /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$IZINLER"
+          if grep -q "allow-dyld-environment-variables" "$IZINLER"; then
+            echo "::error::izin dosyasında allow-dyld-environment-variables var; olmamalı"
+            exit 1
+          fi
           while IFS= read -r -d '' dosya; do
             if file -b "$dosya" | grep -q 'Mach-O'; then
-              codesign --force --sign - "$dosya"
+              codesign --force --options runtime --sign - "$dosya"
             fi
           done < <(find "$APP/Contents/Frameworks" -type f -print0)
           while IFS= read -r -d '' cerceve; do
-            codesign --force --sign - "$cerceve"
+            codesign --force --options runtime --sign - "$cerceve"
           done < <(find "$APP/Contents/Frameworks" -depth -type d -name '*.framework' -print0)
-          codesign --force --sign - "$APP/Contents/MacOS/service"
-          codesign --force --sign - --entitlements flutter/macos/Runner/Release.entitlements "$APP"
+          codesign --force --options runtime --sign - "$APP/Contents/MacOS/service"
+          codesign --force --options runtime --sign - --entitlements "$IZINLER" "$APP"
           echo "--- yeni imza ---"
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -dvv "$APP" 2>&1 | grep -E "Identifier|Signature|flags|TeamIdentifier|CDHash|Format"
+          # Korumalı çalışma kipi imzada yoksa derleme durur.
+          for kod in "$APP" "$APP/Contents/MacOS/service"; do
+            if ! codesign -dvv "$kod" 2>&1 | grep -E "flags=.*runtime" >/dev/null; then
+              echo "::error::korumalı çalışma kipi (runtime) imzada yok: $kod"
+              exit 1
+            fi
+          done
+          echo "--- imzadaki izinler ---"
+          codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -convert xml1 -o - - | grep -E "<key>|<true/>|<false/>" || true
+          if codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q "allow-dyld-environment-variables"; then
+            echo "::error::imzada allow-dyld-environment-variables izni var; olmamalı"
+            exit 1
+          fi
           echo "--- paket bilgisi ---"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleName" -c "Print :CFBundleExecutable" \
             -c "Print :CFBundleShortVersionString" -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist"
